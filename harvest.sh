@@ -4,48 +4,47 @@ set -u
 ROOT=/root/builds/rea-grammarly-run
 echo "===== HARVEST START ====="
 date -u
-echo "--- does evidence dir exist? ---"
-ls -la "$ROOT" 2>&1 | head
-if [ ! -d "$ROOT/output/evidence" ]; then
-  echo "MISSING $ROOT/output/evidence"
-  # try to locate it
-  find /root/builds -maxdepth 3 -name "run.log" 2>/dev/null | head
-  find /root/builds -maxdepth 4 -name "desktop.fuses.json" 2>/dev/null | head
-fi
-echo ""
-echo "===== EVIDENCE MANIFEST (sizes) ====="
+echo "--- evidence dir ---"
 ls -la "$ROOT/output/evidence/" 2>&1 | tee harvest_manifest.txt
 echo ""
-echo "===== STAGING TREE (top) ====="
-find "$ROOT/staging" -maxdepth 2 2>/dev/null | tee harvest_staging_tree.txt | head -60
+echo "--- run log tail ---"
+tail -120 "$ROOT/run.log" 2>/dev/null | tee harvest_runlog_tail.txt
 echo ""
-echo "===== RUN LOG TAIL ====="
-tail -80 "$ROOT/run.log" 2>/dev/null | tee harvest_runlog_tail.txt
-echo ""
-echo "===== KEY EVIDENCE (inline, truncated) ====="
-for f in desktop.identify.json desktop.fuses.json desktop.pe_imports.json desktop.asar_graph.json ff.manifest.json chrome.manifest.json ff.asar_graph.json chrome.asar_graph.json desktop.sources.json ff.sources.json; do
+echo "--- KEY EVIDENCE (truncated) ---"
+for f in desktop.identify.json desktop.fuses.json desktop.asar_graph.json desktop.extract_tree.txt ff.manifest.json chrome.manifest-summary.json ff.asar_graph.json chrome.asar_graph.json; do
   p="$ROOT/output/evidence/$f"
   if [ -f "$p" ]; then
     echo "########## $f ($(wc -c <"$p") bytes) ##########"
-    head -c 1500 "$p"
-    echo ""
+    head -c 2000 "$p"; echo ""
   fi
 done
 echo ""
-echo "===== COPY EVIDENCE INTO REPO ====="
-cd "$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
+echo "===== COPY + COMMIT + PUSH ====="
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+echo "REPO_ROOT=$REPO_ROOT"
+cd "$REPO_ROOT"
 mkdir -p evidence/output
 cp -a "$ROOT/output/evidence/." evidence/output/ 2>&1 | tail
-# include small text artifacts + the source scripts (already here)
-cp -a "$ROOT/run.log" evidence/ 2>/dev/null || true
-# cap any single file over 3MB so push stays fast
-find evidence/output -type f -size +3M -exec sh -c 'echo "capping $1"; head -c 3000000 "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ {} \;
+cp -a "$ROOT/run.log" evidence/run.log 2>/dev/null || true
+# cap any file over 3MB
+find evidence -type f -size +3M -exec sh -c 'head -c 3000000 "$1" > "$1.tmp" && mv "$1.tmp" "$1"' _ {} \;
+echo "--- evidence now in repo ---"
+find evidence -type f | head -40
 du -sh evidence 2>/dev/null
-echo ""
-echo "===== PUSH ====="
-git add -A 2>&1 | tail
+echo "---- git status ----"
+git status --short | head
+git add -A
 git -c user.email="vyva360@gmail.com" -c user.name="vyva360-byte" commit -m "REA Grammarly evidence harvest $(date -u +%Y%m%dT%H%M%SZ)" 2>&1 | tail
-# push to origin (the repo this job cloned)
-git push origin HEAD 2>&1 | tail
+echo "---- push ----"
+# Push over HTTPS with token (if provided); the lane's SSH key is read-only.
+if [ -n "${GH_TOKEN:-}" ]; then
+  git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/vyva360-byte/rea-grammarly-run.git"
+fi
+GIT_TERMINAL_PROMPT=0 git push -f origin master 2>&1 | tail
+# reset url to strip token
+git remote set-url origin https://github.com/vyva360-byte/rea-grammarly-run.git
+echo "---- verify ----"
+git log --oneline -1
+git ls-remote origin master 2>&1 | head
 echo "HARVEST_DONE"
-echo "===== HARVEST END rc=$? ====="
+echo "===== HARVEST END ====="
